@@ -13,7 +13,7 @@ import {
   requestReview,
 } from '../pulls';
 import type {RepoKey} from '../types';
-import {branchFromMessage, getBranchNames, getEmailUsername, getRepoKey} from '../utils';
+import {branchFromMessage, getPublicationTarget} from '../utils';
 
 interface Args {
   sha: string;
@@ -69,21 +69,12 @@ async function resolveReviewers(repo: RepoKey, slugs: string[]): Promise<Assigne
   return found;
 }
 
-export async function prCreate(argv: Args) {
-  const username = await getEmailUsername();
-  const repo = await getRepoKey();
-  const {head, origin} = await getBranchNames();
-
-  if (head === null) {
-    throw new Error('Cannot determine HEAD branch name');
-  }
-
-  if (origin === null) {
-    throw new Error('Cannot determine upstream HEAD branch name');
-  }
-
-  const body = await readStdin();
-
+async function preparePullRequest(
+  repo: RepoKey,
+  origin: string,
+  username: string,
+  sha: string,
+) {
   const unpublished = simpleGit().log({from: 'HEAD', to: origin});
 
   const [repoDetails, commits, prs] = await Promise.all([
@@ -96,9 +87,9 @@ export async function prCreate(argv: Args) {
     throw new Error('Failed to get repository ID');
   }
 
-  const commit = commits.all.find(c => c.hash.startsWith(argv.sha));
+  const commit = commits.all.find(c => c.hash.startsWith(sha));
   if (!commit) {
-    throw new Error(`Commit ${argv.sha} not found in unpublished commits`);
+    throw new Error(`Commit ${sha} not found in unpublished commits`);
   }
 
   const branchName = branchFromMessage(username, commit.message);
@@ -109,6 +100,43 @@ export async function prCreate(argv: Args) {
       `PR already exists for branch ${branchName} (#${existingPr.number}). Use 'pr-update' to push changes.`,
     );
   }
+
+  return {repoDetails, commit, branchName};
+}
+
+async function applyPullRequestPreferences(
+  pullRequestId: string,
+  reviewers: Assignee[],
+  autoMerge?: boolean,
+) {
+  if (autoMerge) {
+    try {
+      await enableAutoMerge({pullRequestId: pullRequestId, mergeMethod: 'SQUASH'});
+    } catch {
+      console.error(chalk.yellow('Auto merge not available, skipping'));
+    }
+  }
+
+  if (reviewers.length > 0) {
+    await requestReview({
+      pullRequestId: pullRequestId,
+      userIds: reviewers.filter(r => r.type === AssigneeType.User).map(r => r.id),
+      teamIds: reviewers.filter(r => r.type === AssigneeType.Team).map(r => r.id),
+    });
+  }
+}
+
+export async function prCreate(argv: Args) {
+  const {username, repo, origin} = await getPublicationTarget();
+
+  const body = await readStdin();
+
+  const {repoDetails, commit, branchName} = await preparePullRequest(
+    repo,
+    origin,
+    username,
+    argv.sha,
+  );
 
   const reviewerSlugs = parseSlugs(argv.reviewer);
   const reviewers = await resolveReviewers(repo, reviewerSlugs);
@@ -130,21 +158,7 @@ export async function prCreate(argv: Args) {
   });
   const pr = createPullRequest.pullRequest;
 
-  if (argv.autoMerge) {
-    try {
-      await enableAutoMerge({pullRequestId: pr.id, mergeMethod: 'SQUASH'});
-    } catch {
-      console.error(chalk.yellow('Auto merge not available, skipping'));
-    }
-  }
-
-  if (reviewers.length > 0) {
-    await requestReview({
-      pullRequestId: pr.id,
-      userIds: reviewers.filter(r => r.type === AssigneeType.User).map(r => r.id),
-      teamIds: reviewers.filter(r => r.type === AssigneeType.Team).map(r => r.id),
-    });
-  }
+  await applyPullRequestPreferences(pr.id, reviewers, argv.autoMerge);
 
   console.error(chalk.green(`Created PR: ${pr.url}`));
   console.log(pr.url);

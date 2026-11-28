@@ -17,7 +17,8 @@ import {
   getRepoInfo,
   requestReview,
 } from '../pulls';
-import {branchFromMessage, getBranchNames, getEmailUsername, getRepoKey} from '../utils';
+import type {RepoKey} from '../types';
+import {branchFromMessage, getPublicationTarget} from '../utils';
 
 function getCommits(to: string) {
   return simpleGit().log({from: 'HEAD', to});
@@ -34,21 +35,9 @@ interface Args {
   autoMerge?: boolean;
 }
 
-export async function pr(argv: Args) {
-  const username = await getEmailUsername();
-  const repo = await getRepoKey();
-  const {head, origin} = await getBranchNames();
+const rendererOptions = {showTimer: true};
 
-  if (head === null) {
-    throw new Error('Cannot determine HEAD branch name');
-  }
-
-  if (origin === null) {
-    throw new Error('Cannot determine upstream HEAD branch name');
-  }
-
-  const rendererOptions = {showTimer: true};
-
+async function collectPublicationInfo(repo: RepoKey, origin: string) {
   const collectInfoTask = new Listr<{
     repoId: string;
     defaultBranch: string;
@@ -96,8 +85,10 @@ export async function pr(argv: Args) {
     },
   });
 
-  const {repoId, defaultBranch, commits, prs} = await collectInfoTask.run();
+  return collectInfoTask.run();
+}
 
+async function selectCommit(commits: LogResult, prs: PullRequest[], username: string) {
   const pickCommit = () =>
     fzfSelect<DefaultLogFields>({
       prompt: 'Select commit for PR:',
@@ -128,29 +119,10 @@ export async function pr(argv: Args) {
     process.exit(1);
   }
 
-  const branchName = branchFromMessage(username, selectedCommit.message);
-  const willOpenPr = prs.some(pr => pr.headRefName === branchName);
+  return selectedCommit;
+}
 
-  // 02. Build a branch-tip commit by cherry-picking the selected commit onto
-  //     origin/<default> via plumbing, then push that commit. Local main is
-  //     never touched.
-  const doPush = async () => {
-    const newSha = await cherryPickOnto(selectedCommit.hash, origin);
-    const refSpec = `${newSha}:refs/heads/${branchName}`;
-    await simpleGit().push(['--force', 'origin', refSpec]);
-  };
-
-  const pushTask = new Listr([], {rendererOptions});
-
-  pushTask.add({title: 'Building and pushing commit', task: doPush});
-
-  // 03. Nothing left to do if we just updated an existing
-  //     pull request.
-  if (willOpenPr) {
-    await pushTask.run();
-    return;
-  }
-
+async function editPublication(selectedCommit: DefaultLogFields, pushTask: Listr) {
   // Cork stdout to avoid listr output polluting vim. We'll uncork after we
   // close vim
   process.stdout.cork();
@@ -177,19 +149,41 @@ export async function pr(argv: Args) {
     process.exit(1);
   }
 
+  return {title, body};
+}
+
+async function requestSelectedReviewers(
+  pr: PullRequest,
+  reviewers: Awaited<ReturnType<typeof selectAssignee>>,
+) {
+  // 06. Request reviews
+  const reviewRequestTask = new Listr([], {rendererOptions});
+
+  reviewRequestTask.add({
+    enabled: () => reviewers.length > 0,
+    title: 'Requesting Reviewers',
+    task: () =>
+      requestReview({
+        pullRequestId: pr.id,
+        userIds: reviewers.filter(a => a.type === AssigneeType.User).map(a => a.id),
+        teamIds: reviewers.filter(a => a.type === AssigneeType.Team).map(a => a.id),
+      }),
+  });
+
+  await reviewRequestTask.run();
+}
+
+async function openReviewedPullRequest(
+  repo: RepoKey,
+  pull: Parameters<typeof createPull>[0],
+  autoMerge?: boolean,
+) {
   interface CreatePrTask {
     pr: PullRequest;
   }
 
   const createPrTask: ListrTask<CreatePrTask>['task'] = async ctx => {
-    const pr = await createPull({
-      baseRefName: defaultBranch,
-      headRefName: branchName,
-      repositoryId: repoId,
-      draft: argv.draft,
-      title,
-      body,
-    });
+    const pr = await createPull(pull);
     ctx.pr = pr.createPullRequest.pullRequest;
   };
 
@@ -213,7 +207,7 @@ export async function pr(argv: Args) {
 
   // 05-b. Enable auto merge
   prTasks.add({
-    enabled: Boolean(argv.autoMerge),
+    enabled: Boolean(autoMerge),
     title: 'Enabling auto merge',
     task: setAutoMergeTask,
   });
@@ -226,22 +220,53 @@ export async function pr(argv: Args) {
   const {pr} = await asyncPrTasks;
   process.stdout.uncork();
 
-  // 06. Request reviews
-  const reviewRequestTask = new Listr([], {rendererOptions});
-
-  reviewRequestTask.add({
-    enabled: () => reviewers.length > 0,
-    title: 'Requesting Reviewers',
-    task: () =>
-      requestReview({
-        pullRequestId: pr.id,
-        userIds: reviewers.filter(a => a.type === AssigneeType.User).map(a => a.id),
-        teamIds: reviewers.filter(a => a.type === AssigneeType.Team).map(a => a.id),
-      }),
-  });
-
-  await reviewRequestTask.run();
+  await requestSelectedReviewers(pr, reviewers);
 
   // 07. Open in browser
   open(pr.url);
+}
+
+export async function pr(argv: Args) {
+  const {username, repo, origin} = await getPublicationTarget();
+
+  const {repoId, defaultBranch, commits, prs} = await collectPublicationInfo(
+    repo,
+    origin,
+  );
+
+  const selectedCommit = await selectCommit(commits, prs, username);
+  const branchName = branchFromMessage(username, selectedCommit.message);
+  const willOpenPr = prs.some(pr => pr.headRefName === branchName);
+
+  // 02. Build a branch-tip commit by cherry-picking the selected commit onto
+  //     origin/<default> via plumbing, then push that commit. Local main is
+  //     never touched.
+  const doPush = async () => {
+    const newSha = await cherryPickOnto(selectedCommit.hash, origin);
+    const refSpec = `${newSha}:refs/heads/${branchName}`;
+    await simpleGit().push(['--force', 'origin', refSpec]);
+  };
+
+  const pushTask = new Listr([], {rendererOptions});
+
+  pushTask.add({title: 'Building and pushing commit', task: doPush});
+
+  // 03. Nothing left to do if we just updated an existing
+  //     pull request.
+  if (willOpenPr) {
+    await pushTask.run();
+    return;
+  }
+
+  const {title, body} = await editPublication(selectedCommit, pushTask);
+  const pull = {
+    baseRefName: defaultBranch,
+    headRefName: branchName,
+    repositoryId: repoId,
+    draft: argv.draft,
+    title,
+    body,
+  };
+
+  await openReviewedPullRequest(repo, pull, argv.autoMerge);
 }

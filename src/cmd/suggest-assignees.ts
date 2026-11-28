@@ -1,6 +1,6 @@
 import simpleGit from 'simple-git';
 
-import {aggregateBlame, parseDiff} from '../blame';
+import {aggregateBlame, parseDiff, type BlameResult} from '../blame';
 import {config} from '../config';
 import {buildResolver} from '../identity';
 import {getRepoKey} from '../utils';
@@ -68,6 +68,50 @@ async function getDiffSource(commit: string | undefined): Promise<DiffSource> {
   throw new Error('No staged or unstaged changes to suggest assignees for');
 }
 
+function scoreAuthors(
+  blame: BlameResult,
+  resolver: Awaited<ReturnType<typeof buildResolver>>,
+  selfEmail: string,
+  hunkWeight: number,
+) {
+  // 03. Score each author: weighted combination of hunk and file ownership
+  const ignoreRegexes = config.get('ignoreAssignees').map(value => new RegExp(value));
+  const emails = new Set<string>([...blame.fileLines.keys(), ...blame.hunkLines.keys()]);
+
+  const scored: Scored[] = [];
+  for (const email of emails) {
+    if (email.toLowerCase() === selfEmail.toLowerCase()) {
+      continue;
+    }
+
+    const login = resolver.resolve(email, blame.authorNames.get(email));
+    if (login && ignoreRegexes.some(r => r.test(login))) {
+      continue;
+    }
+
+    const fileLines = blame.fileLines.get(email) ?? 0;
+    const hunkLines = blame.hunkLines.get(email) ?? 0;
+    const fileShare = blame.fileTotal > 0 ? fileLines / blame.fileTotal : 0;
+    const hunkShare = blame.hunkTotal > 0 ? hunkLines / blame.hunkTotal : 0;
+    const score = hunkShare * hunkWeight + fileShare * (1 - hunkWeight);
+
+    scored.push({
+      email,
+      name: blame.authorNames.get(email),
+      login,
+      fileLines,
+      hunkLines,
+      fileShare,
+      hunkShare,
+      score,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+
+  return scored;
+}
+
 export async function suggestAssignees(argv: Args) {
   const repo = await getRepoKey();
   const configuredEmail = await simpleGit().raw('config', '--get', 'user.email');
@@ -99,40 +143,7 @@ export async function suggestAssignees(argv: Args) {
     buildResolver(repo),
   ]);
 
-  // 03. Score each author: weighted combination of hunk and file ownership
-  const ignoreRegexes = config.get('ignoreAssignees').map(value => new RegExp(value));
-  const emails = new Set<string>([...blame.fileLines.keys(), ...blame.hunkLines.keys()]);
-
-  const scored: Scored[] = [];
-  for (const email of emails) {
-    if (email.toLowerCase() === selfEmail.toLowerCase()) {
-      continue;
-    }
-
-    const login = resolver.resolve(email, blame.authorNames.get(email));
-    if (login && ignoreRegexes.some(r => r.test(login))) {
-      continue;
-    }
-
-    const fileLines = blame.fileLines.get(email) ?? 0;
-    const hunkLines = blame.hunkLines.get(email) ?? 0;
-    const fileShare = blame.fileTotal > 0 ? fileLines / blame.fileTotal : 0;
-    const hunkShare = blame.hunkTotal > 0 ? hunkLines / blame.hunkTotal : 0;
-    const score = hunkShare * argv.hunkWeight + fileShare * (1 - argv.hunkWeight);
-
-    scored.push({
-      email,
-      name: blame.authorNames.get(email),
-      login,
-      fileLines,
-      hunkLines,
-      fileShare,
-      hunkShare,
-      score,
-    });
-  }
-
-  scored.sort((a, b) => b.score - a.score);
+  const scored = scoreAuthors(blame, resolver, selfEmail, argv.hunkWeight);
 
   const resolved = scored.filter(s => s.login !== null);
   const unresolved = scored.filter(s => s.login === null);

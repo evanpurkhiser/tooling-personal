@@ -103,32 +103,7 @@ function lineInRanges(line: number, ranges: HunkRange[]): boolean {
   return ranges.some(r => line >= r.start && line <= r.end);
 }
 
-/**
- * Blame the full file at `rev`, tallying per-author totals over the whole
- * file and the subset of lines inside the given hunk ranges.
- */
-export async function blameFile(
-  file: string,
-  hunks: HunkRange[],
-  rev: string,
-): Promise<BlameResult> {
-  const empty: BlameResult = {
-    fileLines: new Map(),
-    hunkLines: new Map(),
-    authorNames: new Map(),
-    fileTotal: 0,
-    hunkTotal: 0,
-  };
-
-  let output: string;
-  try {
-    output = await simpleGit().raw(['blame', '--porcelain', rev, '--', file]);
-  } catch {
-    return empty;
-  }
-
-  const merged = mergeRanges(hunks);
-
+function parsePorcelainBlame(output: string) {
   const shaToEmail = new Map<string, string>();
   const shaToName = new Map<string, string>();
   const entries: Array<{sha: string; finalLine: number}> = [];
@@ -159,6 +134,13 @@ export async function blameFile(
     }
   }
 
+  return {shaToEmail, shaToName, entries};
+}
+
+function tallyBlame(
+  {shaToEmail, shaToName, entries}: ReturnType<typeof parsePorcelainBlame>,
+  ranges: HunkRange[],
+): BlameResult {
   // 02. Tally per-author counts, splitting hunk vs file totals
   const fileLines = new Map<string, number>();
   const hunkLines = new Map<string, number>();
@@ -175,7 +157,7 @@ export async function blameFile(
     fileLines.set(email, (fileLines.get(email) ?? 0) + 1);
     fileTotal++;
 
-    if (lineInRanges(finalLine, merged)) {
+    if (lineInRanges(finalLine, ranges)) {
       hunkLines.set(email, (hunkLines.get(email) ?? 0) + 1);
       hunkTotal++;
     }
@@ -187,6 +169,36 @@ export async function blameFile(
   }
 
   return {fileLines, hunkLines, authorNames, fileTotal, hunkTotal};
+}
+
+/**
+ * Blame the full file at `rev`, tallying per-author totals over the whole
+ * file and the subset of lines inside the given hunk ranges.
+ */
+export async function blameFile(
+  file: string,
+  hunks: HunkRange[],
+  rev: string,
+): Promise<BlameResult> {
+  const empty: BlameResult = {
+    fileLines: new Map(),
+    hunkLines: new Map(),
+    authorNames: new Map(),
+    fileTotal: 0,
+    hunkTotal: 0,
+  };
+
+  let output: string;
+  try {
+    output = await simpleGit().raw(['blame', '--porcelain', rev, '--', file]);
+  } catch {
+    return empty;
+  }
+
+  const merged = mergeRanges(hunks);
+
+  const parsed = parsePorcelainBlame(output);
+  return tallyBlame(parsed, merged);
 }
 
 /**
