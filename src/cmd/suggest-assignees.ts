@@ -74,7 +74,6 @@ function scoreAuthors(
   selfEmail: string,
   hunkWeight: number,
 ) {
-  // 03. Score each author: weighted combination of hunk and file ownership
   const ignoreRegexes = config.get('ignoreAssignees').map(value => new RegExp(value));
   const emails = new Set<string>([...blame.fileLines.keys(), ...blame.hunkLines.keys()]);
 
@@ -143,6 +142,7 @@ export async function suggestAssignees(argv: Args) {
     buildResolver(repo),
   ]);
 
+  // 03. Score each author: weighted combination of hunk and file ownership
   const scored = scoreAuthors(blame, resolver, selfEmail, argv.hunkWeight);
 
   const resolved = scored.filter(s => s.login !== null);

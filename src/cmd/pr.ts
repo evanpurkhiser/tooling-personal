@@ -108,7 +108,6 @@ async function selectCommit(commits: LogResult, prs: PullRequest[], username: st
         }),
     });
 
-  // 01. Select which commit to turn into a PR
   const [selectedCommit] =
     commits.total === 1
       ? [{id: commits.all[0].hash, ...commits.all[0]}]
@@ -127,7 +126,6 @@ async function editPublication(selectedCommit: DefaultLogFields, pushTask: Listr
   // close vim
   process.stdout.cork();
 
-  // 04. Open an editor to write the pull request
   const {editor, editorResult} = await editPullRequest(selectedCommit);
 
   const pushPromise = pushTask.run();
@@ -156,7 +154,6 @@ async function requestSelectedReviewers(
   pr: PullRequest,
   reviewers: Awaited<ReturnType<typeof selectAssignee>>,
 ) {
-  // 06. Request reviews
   const reviewRequestTask = new Listr([], {rendererOptions});
 
   reviewRequestTask.add({
@@ -199,13 +196,11 @@ async function openReviewedPullRequest(
 
   const prTasks = new Listr<CreatePrTask>([], {rendererOptions});
 
-  // 05-a. Create a Pull Request
   prTasks.add({
     title: 'Creating Pull Request',
     task: createPrTask,
   });
 
-  // 05-b. Enable auto merge
   prTasks.add({
     enabled: Boolean(autoMerge),
     title: 'Enabling auto merge',
@@ -222,7 +217,6 @@ async function openReviewedPullRequest(
 
   await requestSelectedReviewers(pr, reviewers);
 
-  // 07. Open in browser
   open(pr.url);
 }
 
@@ -234,6 +228,7 @@ export async function pr(argv: Args) {
     origin,
   );
 
+  // 01. Select which commit to turn into a PR
   const selectedCommit = await selectCommit(commits, prs, username);
   const branchName = branchFromMessage(username, selectedCommit.message);
   const willOpenPr = prs.some(pr => pr.headRefName === branchName);
@@ -258,6 +253,7 @@ export async function pr(argv: Args) {
     return;
   }
 
+  // 04. Open an editor to write the pull request
   const {title, body} = await editPublication(selectedCommit, pushTask);
   const pull = {
     baseRefName: defaultBranch,
@@ -268,5 +264,9 @@ export async function pr(argv: Args) {
     body,
   };
 
+  // 05-a. Create a Pull Request
+  // 05-b. Enable auto merge
+  // 06. Request reviews
+  // 07. Open in browser
   await openReviewedPullRequest(repo, pull, argv.autoMerge);
 }
