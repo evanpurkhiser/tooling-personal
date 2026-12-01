@@ -108,7 +108,6 @@ function parsePorcelainBlame(output: string) {
   const shaToName = new Map<string, string>();
   const entries: Array<{sha: string; finalLine: number}> = [];
 
-  // 01. Parse porcelain into per-line blame entries + per-sha author headers
   for (const line of output.split('\n')) {
     const shaMatch = line.match(/^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$/);
     if (shaMatch) {
@@ -141,7 +140,6 @@ function tallyBlame(
   {shaToEmail, shaToName, entries}: ReturnType<typeof parsePorcelainBlame>,
   ranges: HunkRange[],
 ): BlameResult {
-  // 02. Tally per-author counts, splitting hunk vs file totals
   const fileLines = new Map<string, number>();
   const hunkLines = new Map<string, number>();
   const authorNames = new Map<string, string>();

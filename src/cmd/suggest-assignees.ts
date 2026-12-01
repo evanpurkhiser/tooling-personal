@@ -116,7 +116,6 @@ export async function suggestAssignees(argv: Args) {
   const configuredEmail = await simpleGit().raw('config', '--get', 'user.email');
   const selfEmail = configuredEmail.trim();
 
-  // 01. Figure out what we're scoring against (staged, unstaged, or a commit)
   const {diff, rev, label} = await getDiffSource(argv.commit);
 
   const fileHunks = parseDiff(diff);
@@ -136,20 +135,17 @@ export async function suggestAssignees(argv: Args) {
     return;
   }
 
-  // 02. Blame every file + resolve the repo's assignable user directory
   const [blame, resolver] = await Promise.all([
     aggregateBlame(fileHunks, rev),
     buildResolver(repo),
   ]);
 
-  // 03. Score each author: weighted combination of hunk and file ownership
   const scored = scoreAuthors(blame, resolver, selfEmail, argv.hunkWeight);
 
   const resolved = scored.filter(s => s.login !== null);
   const unresolved = scored.filter(s => s.login === null);
   const top = resolved.slice(0, argv.limit);
 
-  // 04. Render
   if (argv.format === 'slugs') {
     console.log(top.map(s => s.login).join(','));
     return;
