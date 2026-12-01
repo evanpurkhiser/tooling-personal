@@ -82,13 +82,13 @@ export async function suggestAssignees(argv: Args) {
     if (argv.format === 'slugs') {
       console.log('');
     } else {
-      console.log(
-        JSON.stringify(
-          {source: label, fileTotal: 0, hunkTotal: 0, suggestions: [], unresolved: []},
-          null,
-          2,
-        ),
+      const summary = JSON.stringify(
+        {source: label, fileTotal: 0, hunkTotal: 0, suggestions: [], unresolved: []},
+        null,
+        2,
       );
+
+      console.log(summary);
     }
     return;
   }
@@ -144,17 +144,17 @@ export async function suggestAssignees(argv: Args) {
     return;
   }
 
-  console.log(
-    JSON.stringify(
-      {
-        source: label,
-        fileTotal: blame.fileTotal,
-        hunkTotal: blame.hunkTotal,
-        suggestions: top,
-        unresolved,
-      },
-      null,
-      2,
-    ),
+  const summary = JSON.stringify(
+    {
+      source: label,
+      fileTotal: blame.fileTotal,
+      hunkTotal: blame.hunkTotal,
+      suggestions: top,
+      unresolved,
+    },
+    null,
+    2,
   );
+
+  console.log(summary);
 }
