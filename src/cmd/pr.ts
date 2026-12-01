@@ -228,14 +228,12 @@ export async function pr(argv: Args) {
     origin,
   );
 
-  // 01. Select which commit to turn into a PR
   const selectedCommit = await selectCommit(commits, prs, username);
   const branchName = branchFromMessage(username, selectedCommit.message);
   const willOpenPr = prs.some(pr => pr.headRefName === branchName);
 
-  // 02. Build a branch-tip commit by cherry-picking the selected commit onto
-  //     origin/<default> via plumbing, then push that commit. Local main is
-  //     never touched.
+  // Build the PR branch tip on the remote default branch using Git plumbing,
+  // leaving the local branch and working tree intact.
   const doPush = async () => {
     const newSha = await cherryPickOnto(selectedCommit.hash, origin);
     const refSpec = `${newSha}:refs/heads/${branchName}`;
@@ -246,14 +244,12 @@ export async function pr(argv: Args) {
 
   pushTask.add({title: 'Building and pushing commit', task: doPush});
 
-  // 03. Nothing left to do if we just updated an existing
-  //     pull request.
+  // A push updates an existing pull request directly.
   if (willOpenPr) {
     await pushTask.run();
     return;
   }
 
-  // 04. Open an editor to write the pull request
   const {title, body} = await editPublication(selectedCommit, pushTask);
   const pull = {
     baseRefName: defaultBranch,
@@ -264,9 +260,5 @@ export async function pr(argv: Args) {
     body,
   };
 
-  // 05-a. Create a Pull Request
-  // 05-b. Enable auto merge
-  // 06. Request reviews
-  // 07. Open in browser
   await openReviewedPullRequest(repo, pull, argv.autoMerge);
 }
