@@ -3,24 +3,14 @@ import simpleGit from 'simple-git';
 
 import {cherryPickOnto} from '../cherry-pick';
 import {getPulls} from '../pulls';
-import {branchFromMessage, getBranchNames, getEmailUsername, getRepoKey} from '../utils';
+import {branchFromMessage, getPublicationTarget} from '../utils';
 
 interface Args {
   sha: string;
 }
 
 export async function prUpdate(argv: Args) {
-  const username = await getEmailUsername();
-  const repo = await getRepoKey();
-  const {head, origin} = await getBranchNames();
-
-  if (head === null) {
-    throw new Error('Cannot determine HEAD branch name');
-  }
-
-  if (origin === null) {
-    throw new Error('Cannot determine upstream HEAD branch name');
-  }
+  const {username, repo, origin} = await getPublicationTarget();
 
   const unpublished = simpleGit().log({from: 'HEAD', to: origin});
 

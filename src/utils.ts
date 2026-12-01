@@ -81,3 +81,19 @@ export function branchFromMessage(prefix: string, commitMessage: string) {
 
   return `${prefix}/${branch}`;
 }
+
+export async function getPublicationTarget() {
+  const username = await getEmailUsername();
+  const repo = await getRepoKey();
+  const {head, origin} = await getBranchNames();
+
+  if (head === null) {
+    throw new Error('Cannot determine HEAD branch name');
+  }
+
+  if (origin === null) {
+    throw new Error('Cannot determine upstream HEAD branch name');
+  }
+
+  return {username, repo, origin};
+}

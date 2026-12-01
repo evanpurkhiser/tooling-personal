@@ -17,7 +17,8 @@ import {
   getRepoInfo,
   requestReview,
 } from '../pulls';
-import {branchFromMessage, getBranchNames, getEmailUsername, getRepoKey} from '../utils';
+import type {RepoKey} from '../types';
+import {branchFromMessage, getPublicationTarget} from '../utils';
 
 function getCommits(to: string) {
   return simpleGit().log({from: 'HEAD', to});
@@ -34,21 +35,9 @@ interface Args {
   autoMerge?: boolean;
 }
 
-export async function pr(argv: Args) {
-  const username = await getEmailUsername();
-  const repo = await getRepoKey();
-  const {head, origin} = await getBranchNames();
+const rendererOptions = {showTimer: true};
 
-  if (head === null) {
-    throw new Error('Cannot determine HEAD branch name');
-  }
-
-  if (origin === null) {
-    throw new Error('Cannot determine upstream HEAD branch name');
-  }
-
-  const rendererOptions = {showTimer: true};
-
+async function collectPublicationInfo(repo: RepoKey, origin: string) {
   const collectInfoTask = new Listr<{
     repoId: string;
     defaultBranch: string;
@@ -96,8 +85,10 @@ export async function pr(argv: Args) {
     },
   });
 
-  const {repoId, defaultBranch, commits, prs} = await collectInfoTask.run();
+  return collectInfoTask.run();
+}
 
+async function selectCommit(commits: LogResult, prs: PullRequest[], username: string) {
   const pickCommit = () =>
     fzfSelect<DefaultLogFields>({
       prompt: 'Select commit for PR:',
@@ -117,7 +108,6 @@ export async function pr(argv: Args) {
         }),
     });
 
-  // 01. Select which commit to turn into a PR
   const [selectedCommit] =
     commits.total === 1
       ? [{id: commits.all[0].hash, ...commits.all[0]}]
@@ -128,6 +118,118 @@ export async function pr(argv: Args) {
     process.exit(1);
   }
 
+  return selectedCommit;
+}
+
+async function editPublication(selectedCommit: DefaultLogFields, pushTask: Listr) {
+  // Cork stdout to avoid listr output polluting vim. We'll uncork after we
+  // close vim
+  process.stdout.cork();
+
+  const {editor, editorResult} = await editPullRequest(selectedCommit);
+
+  const pushPromise = pushTask.run();
+  pushPromise.catch(() => editor.kill());
+
+  const {title, body} = await editorResult;
+
+  // XXX: We cork stdout here to avoid listr from corrupting vims output
+  process.stdout.uncork();
+
+  try {
+    await pushPromise;
+  } catch {
+    process.exit(1);
+  }
+
+  if (title.length === 0) {
+    console.log(chalk.red`Missing PR title, aborting`);
+    process.exit(1);
+  }
+
+  return {title, body};
+}
+
+async function requestSelectedReviewers(
+  pr: PullRequest,
+  reviewers: Awaited<ReturnType<typeof selectAssignee>>,
+) {
+  const reviewRequestTask = new Listr([], {rendererOptions});
+
+  reviewRequestTask.add({
+    enabled: () => reviewers.length > 0,
+    title: 'Requesting Reviewers',
+    task: () =>
+      requestReview({
+        pullRequestId: pr.id,
+        userIds: reviewers.filter(a => a.type === AssigneeType.User).map(a => a.id),
+        teamIds: reviewers.filter(a => a.type === AssigneeType.Team).map(a => a.id),
+      }),
+  });
+
+  await reviewRequestTask.run();
+}
+
+async function openReviewedPullRequest(
+  repo: RepoKey,
+  pull: Parameters<typeof createPull>[0],
+  autoMerge?: boolean,
+) {
+  interface CreatePrTask {
+    pr: PullRequest;
+  }
+
+  const createPrTask: ListrTask<CreatePrTask>['task'] = async ctx => {
+    const pr = await createPull(pull);
+    ctx.pr = pr.createPullRequest.pullRequest;
+  };
+
+  const setAutoMergeTask: ListrTask<CreatePrTask>['task'] = async (ctx, task) => {
+    const pullRequestId = ctx.pr.id;
+
+    try {
+      await enableAutoMerge({pullRequestId, mergeMethod: 'SQUASH'});
+    } catch {
+      task.skip('Auto Merge not available');
+    }
+  };
+
+  const prTasks = new Listr<CreatePrTask>([], {rendererOptions});
+
+  prTasks.add({
+    title: 'Creating Pull Request',
+    task: createPrTask,
+  });
+
+  prTasks.add({
+    enabled: Boolean(autoMerge),
+    title: 'Enabling auto merge',
+    task: setAutoMergeTask,
+  });
+
+  const asyncPrTasks = prTasks.run();
+
+  // Do not let asyncPrTasks interfere with assignee selection
+  process.stdout.cork();
+  const reviewers = await selectAssignee(repo);
+  const {pr} = await asyncPrTasks;
+  process.stdout.uncork();
+
+  await requestSelectedReviewers(pr, reviewers);
+
+  open(pr.url);
+}
+
+export async function pr(argv: Args) {
+  const {username, repo, origin} = await getPublicationTarget();
+
+  const {repoId, defaultBranch, commits, prs} = await collectPublicationInfo(
+    repo,
+    origin,
+  );
+
+  // 01. Select which commit to turn into a PR
+  const selectedCommit = await selectCommit(commits, prs, username);
   const branchName = branchFromMessage(username, selectedCommit.message);
   const willOpenPr = prs.some(pr => pr.headRefName === branchName);
 
@@ -151,97 +253,20 @@ export async function pr(argv: Args) {
     return;
   }
 
-  // Cork stdout to avoid listr output polluting vim. We'll uncork after we
-  // close vim
-  process.stdout.cork();
-
   // 04. Open an editor to write the pull request
-  const {editor, editorResult} = await editPullRequest(selectedCommit);
-
-  const pushPromise = pushTask.run();
-  pushPromise.catch(() => editor.kill());
-
-  const {title, body} = await editorResult;
-
-  // XXX: We cork stdout here to avoid listr from corrupting vims output
-  process.stdout.uncork();
-
-  try {
-    await pushPromise;
-  } catch {
-    process.exit(1);
-  }
-
-  if (title.length === 0) {
-    console.log(chalk.red`Missing PR title, aborting`);
-    process.exit(1);
-  }
-
-  interface CreatePrTask {
-    pr: PullRequest;
-  }
-
-  const createPrTask: ListrTask<CreatePrTask>['task'] = async ctx => {
-    const pr = await createPull({
-      baseRefName: defaultBranch,
-      headRefName: branchName,
-      repositoryId: repoId,
-      draft: argv.draft,
-      title,
-      body,
-    });
-    ctx.pr = pr.createPullRequest.pullRequest;
+  const {title, body} = await editPublication(selectedCommit, pushTask);
+  const pull = {
+    baseRefName: defaultBranch,
+    headRefName: branchName,
+    repositoryId: repoId,
+    draft: argv.draft,
+    title,
+    body,
   };
-
-  const setAutoMergeTask: ListrTask<CreatePrTask>['task'] = async (ctx, task) => {
-    const pullRequestId = ctx.pr.id;
-
-    try {
-      await enableAutoMerge({pullRequestId, mergeMethod: 'SQUASH'});
-    } catch {
-      task.skip('Auto Merge not available');
-    }
-  };
-
-  const prTasks = new Listr<CreatePrTask>([], {rendererOptions});
 
   // 05-a. Create a Pull Request
-  prTasks.add({
-    title: 'Creating Pull Request',
-    task: createPrTask,
-  });
-
   // 05-b. Enable auto merge
-  prTasks.add({
-    enabled: Boolean(argv.autoMerge),
-    title: 'Enabling auto merge',
-    task: setAutoMergeTask,
-  });
-
-  const asyncPrTasks = prTasks.run();
-
-  // Do not let asyncPrTasks interfere with assignee selection
-  process.stdout.cork();
-  const reviewers = await selectAssignee(repo);
-  const {pr} = await asyncPrTasks;
-  process.stdout.uncork();
-
   // 06. Request reviews
-  const reviewRequestTask = new Listr([], {rendererOptions});
-
-  reviewRequestTask.add({
-    enabled: () => reviewers.length > 0,
-    title: 'Requesting Reviewers',
-    task: () =>
-      requestReview({
-        pullRequestId: pr.id,
-        userIds: reviewers.filter(a => a.type === AssigneeType.User).map(a => a.id),
-        teamIds: reviewers.filter(a => a.type === AssigneeType.Team).map(a => a.id),
-      }),
-  });
-
-  await reviewRequestTask.run();
-
   // 07. Open in browser
-  open(pr.url);
+  await openReviewedPullRequest(repo, pull, argv.autoMerge);
 }
