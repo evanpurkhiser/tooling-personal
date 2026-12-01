@@ -37,7 +37,9 @@ async function readStdin(): Promise<string> {
 }
 
 function parseSlugs(input: string | undefined): string[] {
-  return (input ?? '')
+  const rawSlugs = input ?? '';
+
+  return rawSlugs
     .split(',')
     .map(s => s.trim().replace(/^@/, ''))
     .filter(Boolean);
